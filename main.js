@@ -786,8 +786,63 @@ addEventListener("keydown", (e) => {
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== undefined && e.button > 0) return;
   canvas.focus?.();
+  // on touch, a run only starts on a tap (pointerup), so a swipe to scroll the
+  // page doesn't kick off a game. Mid-run, jumps stay instant on touch-down.
+  if (e.pointerType === "touch" && state.mode !== "playing") return;
   jump();
 });
+canvas.addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "touch" || state.mode === "playing") return;
+  if (swipe.moved) return;
+  jump();
+});
+
+// ---------- Embedded in the site: hand page-scrolling back to the parent ----------
+// Uses screen coords: the iframe itself moves as the page scrolls.
+// Inside an iframe, swipes and wheel ticks over the game would otherwise be
+// swallowed. Vertical swipes / wheel are posted to the parent page, which
+// scrolls itself (see the listener in the site's BottomBlur / EdgeBlur code).
+const EMBEDDED = (() => { try { return window.parent !== window; } catch (_) { return true; } })();
+const swipe = { x: 0, y: 0, lastY: 0, lastT: 0, v: 0, active: false, moved: false };
+function toParent(msg) { try { parent.postMessage(msg, "*"); } catch (_) {} }
+if (EMBEDDED) {
+  document.documentElement.style.touchAction = "none";
+  addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    swipe.x = t.screenX; swipe.y = swipe.lastY = t.screenY;
+    swipe.lastT = performance.now(); swipe.v = 0;
+    swipe.active = true; swipe.moved = false;
+  }, { passive: true });
+  addEventListener("touchmove", (e) => {
+    if (!swipe.active) return;
+    const t = e.touches[0];
+    if (!swipe.moved) {
+      const dx = t.screenX - swipe.x, dy = t.screenY - swipe.y;
+      if (Math.abs(dy) < 8 || Math.abs(dy) < Math.abs(dx)) return;
+      swipe.moved = true;
+    }
+    e.preventDefault();
+    const now = performance.now();
+    const dy = swipe.lastY - t.screenY;
+    const inst = dy / Math.max(1, now - swipe.lastT); // px per ms
+    swipe.v = swipe.v * 0.3 + inst * 0.7;
+    swipe.lastY = t.screenY; swipe.lastT = now;
+    toParent({ type: "daudtrack:scroll", dy });
+  }, { passive: false });
+  const end = () => {
+    if (swipe.active && swipe.moved && performance.now() - swipe.lastT < 80) {
+      toParent({ type: "daudtrack:fling", v: swipe.v });
+    }
+    swipe.active = false;
+  };
+  addEventListener("touchend", end, { passive: true });
+  addEventListener("touchcancel", end, { passive: true });
+  addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+    toParent({ type: "daudtrack:scroll", dy: e.deltaY * k });
+  }, { passive: false });
+}
 canvas.tabIndex = 0;
 
 // "+50" floating text
